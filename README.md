@@ -31,7 +31,7 @@ v1 limit: only the admin key can settle. There is no payer-callable timeout refu
 | [stellarsage-contract](https://github.com/Romansage6/stellarsage-contract) | Soroban escrow contract: custodies USDC, pays workers or refunds |
 | [stellarsage-backend](https://github.com/Romansage6/stellarsage-backend) | Oracle service: HTTP 402 flow, worker dispatch, reconciliation, settlement, gas sponsorship |
 | [stellarsage-app](https://github.com/Romansage6/stellarsage-app) | Worker web app, headless demo scripts, e2e check |
-| [stellarsage](https://github.com/Romansage6/stellarsage) | Canonical monorepo with all three, plus the full system overview |
+| [stellarsage](https://github.com/Romansage6/stellarsage) | Original monorepo, frozen as of 2026-12-04. All development happens in the three repos above |
 
 How they connect: the **app** and **demo scripts** call the **backend** over HTTP/SSE; the **backend** is the only caller of the **contract**'s `resolve`/`refund`; payers sign `submit` on the **contract** directly. Testnet contract: `CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW`.
 
