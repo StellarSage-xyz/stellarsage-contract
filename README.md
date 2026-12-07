@@ -1,40 +1,279 @@
 # stellarsage-contract
 
-The `oracle-escrow` Soroban contract (Rust, soroban-sdk 23) behind StellarSage, a pay-per-question human oracle on Stellar. It holds each question's USDC payment and moves it exactly once: `Pending → Resolved | Refunded`.
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) ![Network: Stellar testnet](https://img.shields.io/badge/network-Stellar%20testnet-7d00ff) ![Status: v0.1 testnet](https://img.shields.io/badge/status-v0.1%20testnet-orange) [![Issues](https://img.shields.io/github/issues/StellarSage-xyz/stellarsage-contract)](https://github.com/StellarSage-xyz/stellarsage-contract/issues)
 
-| Method | Auth | Effect |
+> The Soroban escrow contract behind StellarSage: it locks each question's USDC and releases it exactly once, either to the workers who answered or back to the payer.
+
+Part of **StellarSage**, a pay-per-question human oracle settled on Stellar. See [Architecture and repositories](#architecture-and-repositories) for how the three repos fit together.
+
+## Contents
+
+- [What is StellarSage?](#what-is-stellarsage)
+- [How it works](#how-it-works)
+- [Architecture and repositories](#architecture-and-repositories)
+- [This repository](#this-repository)
+- [Getting started](#getting-started)
+- [Reference](#reference)
+- [Testing](#testing)
+- [Roadmap](#roadmap)
+- [Security model and known limitations](#security-model-and-known-limitations)
+- [Contributing](#contributing)
+
+## What is StellarSage?
+
+StellarSage is a **pay-per-question human-intelligence oracle**. Any program can send a question to one HTTP endpoint and get back an answer that real people agreed on, with the payment settled on the Stellar network in the same request.
+
+It's built for questions that software can't answer well alone: judgement calls, checking facts against the real world, labelling, and disputes. An AI agent, a backend job or a person can call it like any other API.
+
+**The promise:** every paid question ends in exactly one of two ways:
+
+| Outcome | When | What happens to the 0.25 USDC |
 |---|---|---|
-| `initialize(admin, token, platform)` | admin | One-time setup |
-| `submit(payer, question_id, amount)` | payer | Locks `amount` USDC, creates a Pending question |
-| `resolve(question_id, workers)` | admin | 20% fee + integer dust → platform, 80% split evenly across `workers` |
-| `refund(question_id)` | admin | Full amount back to the payer; only from Pending |
-| `get_question(question_id)` | none | Read |
+| **Resolved** | Enough workers answered and a confident majority agreed | 80% is split evenly across the workers who matched the consensus, and 20% goes to the platform |
+| **Refunded** | Too few answers, no clear majority, or the payout failed for any reason | 100% goes back to the payer |
 
-Errors: `AlreadyInitialized=1 NotInitialized=2 InvalidAmount=3 QuestionAlreadyExists=4 QuestionNotFound=5 QuestionNotPending=6 NoWorkers=7`.
+The escrow contract enforces this: each question can be settled only once, and only into one of those two states. The system fails closed: when in doubt, it refunds. Until it's settled, the payment waits in escrow. In v0.1 that wait depends on the backend staying up (see [known limitations](#security-model-and-known-limitations)).
 
-```bash
-cargo test                 # 12 tests
-stellar contract build
-stellar contract deploy --wasm target/wasm32v1-none/release/oracle_escrow.wasm --source <admin> --network testnet
-stellar contract invoke --id <CID> --source <admin> --network testnet -- \
-  initialize --admin <ADMIN> --token CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA --platform <ADMIN>
+> **Status: v0.1, Stellar testnet only.** The full loop has run end to end on testnet ([payout](https://stellar.expert/explorer/testnet/tx/b60eb3fd19393e16a09e58c9455b2ec141e0d949ab4426c3dfdcaf0d4c803a37), [refund](https://stellar.expert/explorer/testnet/tx/310377138f45a970c3334014778e4dbd84d7ff408e89532af8756a5ab34420ad), [zero-XLM payment](https://stellar.expert/explorer/testnet/tx/4bd23f7c6b7dc14b92b0b76eb0e7057113b01456876a87673cfa7e0028fa14d4)). The contract has **not been audited**, nothing is hosted yet, and several safety items on the [roadmap](#roadmap) must land before mainnet. Don't use it with real funds.
+
+## How it works
+
+StellarSage has three kinds of user.
+
+### 1. Asker: pays for an answer
+
+1. **Ask.** `POST /oracle {"question": "..."}`. The backend replies **`402 Payment Required`** with a `questionId`, the price (0.25 USDC) and the escrow contract to pay.
+2. **Pay.** Sign and submit `submit(payer, questionId, 2500000)` on the escrow contract, which locks 0.25 USDC. No XLM? Sign the same call and send it to `POST /sponsor/pay`; the platform pays the network fee.
+3. **Get the answer.** Repeat the `POST /oracle` with the headers `X-Payment-Tx` and `X-Question-Id`. The request stays open while workers answer (up to 45 seconds), then returns `outcome: "resolved"` with the consensus answer and payout transaction, or `outcome: "refunded"` with the reason and refund transaction.
+
+### 2. Worker: answers and gets paid
+
+1. **Connect** a Stellar wallet (Freighter, LOBSTR, xBull, Albedo, Hana, HOT Wallet…) in the worker app.
+2. **Onboard for free.** The platform sponsors the account and the USDC trustline, so the worker needs **0 XLM**.
+3. **Go online.** Questions arrive in real time over Server-Sent Events, with a countdown.
+4. **Answer.** If the answer matches the consensus, the worker's share arrives in their wallet in the same transaction that settles the question. There are no invoices and no payout schedule.
+
+### 3. Operator: runs the platform
+
+Deploys the escrow contract, holds its admin key in the backend, and runs the backend. The admin key is the only key that can settle (`resolve` or `refund`). It can never move a payer's money anywhere except to the matching workers or back to the payer.
+
+### One paid question, end to end
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Asker
+    participant B as Backend
+    participant C as Escrow contract
+    participant W as Workers
+    participant L as Claude
+    A->>B: POST /oracle {question}
+    B-->>A: 402 {questionId, price, contractId}
+    A->>C: submit(payer, questionId, 0.25 USDC)
+    Note over C: USDC locked, status Pending
+    A->>B: POST /oracle + X-Payment-Tx, X-Question-Id
+    B->>C: get_question (read-only check)
+    B->>W: SSE "question" to every online worker
+    W->>B: POST /app/answer (until quorum or timeout)
+    B->>L: reconcile answers (exact-match vote if unavailable)
+    alt confident consensus
+        B->>C: resolve(questionId, matching workers)
+        C-->>W: share each, fee + dust to platform
+    else anything else
+        B->>C: refund(questionId)
+        C-->>A: full 0.25 USDC back
+    end
+    B-->>A: 200 {outcome, answer or reason, tx hash}
 ```
 
-Live on testnet: [`CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW`](https://stellar.expert/explorer/testnet/contract/CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW). Put the contract ID in [stellarsage-backend](https://github.com/Romansage6/stellarsage-backend)'s `ORACLE_CONTRACT_ID`.
+## Architecture and repositories
 
-v1 limit: only the admin key can settle. There is no payer-callable timeout refund yet.
+StellarSage is split into three repositories, one per component. They're deployed and versioned separately, and they talk to each other only through the interfaces shown below.
 
-## StellarSage repositories
-
-| Repo | Role |
+| Repository | Role |
 |---|---|
-| [stellarsage-contract](https://github.com/Romansage6/stellarsage-contract) | Soroban escrow contract: custodies USDC, pays workers or refunds |
-| [stellarsage-backend](https://github.com/Romansage6/stellarsage-backend) | Oracle service: HTTP 402 flow, worker dispatch, reconciliation, settlement, gas sponsorship |
-| [stellarsage-app](https://github.com/Romansage6/stellarsage-app) | Worker web app, headless demo scripts, e2e check |
-| [stellarsage](https://github.com/Romansage6/stellarsage) | Original monorepo, frozen as of 2026-12-04. All development happens in the three repos above |
+| [`stellarsage-contract`](https://github.com/StellarSage-xyz/stellarsage-contract) | Soroban escrow contract **← you are here** |
+| [`stellarsage-backend`](https://github.com/StellarSage-xyz/stellarsage-backend) | Oracle service and API |
+| [`stellarsage-app`](https://github.com/StellarSage-xyz/stellarsage-app) | Worker app, demo agents, e2e check, landing page |
 
-How they connect: the **app** and **demo scripts** call the **backend** over HTTP/SSE; the **backend** is the only caller of the **contract**'s `resolve`/`refund`; payers sign `submit` on the **contract** directly. Testnet contract: `CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW`.
+```mermaid
+flowchart LR
+    subgraph app["stellarsage-app"]
+        UI["Worker web app"]
+        DEMO["Demo agents<br/>ask · worker-sim · sponsored-demo"]
+        LAND["Landing page"]
+    end
+    subgraph backend["stellarsage-backend"]
+        API["Express API<br/>402 · SSE · sponsorship"]
+        REC["Reconciliation<br/>Claude + exact-match fallback"]
+    end
+    subgraph contract["stellarsage-contract"]
+        ESC["oracle-escrow<br/>(Soroban)"]
+    end
+    USDC[("USDC<br/>Stellar Asset Contract")]
+    UI -- "HTTP + SSE" --> API
+    DEMO -- "HTTP" --> API
+    DEMO -- "signs submit()" --> ESC
+    API --> REC
+    API -- "admin-signed resolve / refund<br/>read-only get_question" --> ESC
+    ESC -- "transfer" --> USDC
+```
+
+**How they connect:**
+
+- **app → backend:** the worker app and the demo agents use the backend's HTTP API (`/oracle`, `/sponsor/*`, `/app/events`, `/app/answer`). They don't hold any platform secrets.
+- **backend → contract:** the backend is the **only** caller of `resolve` and `refund`, signing with the contract's admin key. It reads payment state through a free, read-only `get_question` simulation.
+- **payers → contract:** payers sign `submit` themselves, so the backend never holds payer or worker keys.
+- **Shared settings:** the contract ID (`ORACLE_CONTRACT_ID` in the backend) and the USDC asset (code, issuer and asset contract ID) must match across all three repos.
+
+**Live on testnet:** contract [`CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW`](https://stellar.expert/explorer/testnet/contract/CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW) · USDC asset contract `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` (Circle testnet issuer `GBBD47…FLA5`).
+
+### Economics
+
+| | Stroops (7 decimals) | USDC |
+|---|---|---|
+| Price per question | 2,500,000 | 0.25 |
+| Platform fee (20%) | 500,000 | 0.05 |
+| Worker pool (80%) | 2,000,000 | 0.20 |
+| Each of 3 matching workers | 666,666 | 0.0666666 |
+| Rounding dust (to platform) | 2 | 0.0000002 |
+
+All the maths is done in integers inside the contract. Rounding dust always goes to the platform and is never lost.
+
+## This repository
+
+`oracle-escrow` is the only part of StellarSage that ever holds money. It's written in Rust with `soroban-sdk` 23, built `#![no_std]`, and is a few hundred lines with no dependencies beyond the SDK.
+
+```
+stellarsage-contract/
+├── Cargo.toml                    # workspace + size-optimised release profile
+└── contracts/oracle-escrow/
+    ├── Cargo.toml
+    └── src/
+        ├── lib.rs                # contract: storage, types, errors, methods
+        └── test.rs               # 12 unit tests (mocked auth, test USDC asset contract)
+```
+
+## Getting started
+
+**Prerequisites:** Rust (stable) with the `wasm32v1-none` target, and the [Stellar CLI](https://developers.stellar.org/docs/tools/cli) v23 or later.
+
+```bash
+git clone https://github.com/StellarSage-xyz/stellarsage-contract && cd stellarsage-contract
+cargo test                  # 12 tests
+stellar contract build      # → target/wasm32v1-none/release/oracle_escrow.wasm (~7 KB)
+```
+
+**Deploy and initialise on testnet:**
+
+```bash
+stellar keys generate admin --network testnet --fund
+stellar contract deploy --wasm target/wasm32v1-none/release/oracle_escrow.wasm \
+  --source admin --network testnet                       # prints <CONTRACT_ID>
+stellar contract invoke --id <CONTRACT_ID> --source admin --network testnet -- initialize \
+  --admin $(stellar keys address admin) \
+  --token CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA \
+  --platform $(stellar keys address admin)
+```
+
+**Next:** put `<CONTRACT_ID>` and the admin key into [stellarsage-backend](https://github.com/StellarSage-xyz/stellarsage-backend) as `ORACLE_CONTRACT_ID`, `PLATFORM_SECRET` and `PLATFORM_ADDRESS`. The platform account needs a USDC trustline to receive fees.
+
+## Reference
+
+### Methods
+
+| Method | Who must sign | Effect | Errors |
+|---|---|---|---|
+| `initialize(admin, token, platform)` | admin | One-time setup | `AlreadyInitialized` |
+| `submit(payer, question_id: u64, amount: i128)` | payer | Moves `amount` from the payer into escrow and creates a `Pending` question | `NotInitialized`, `InvalidAmount`, `QuestionAlreadyExists` |
+| `resolve(question_id, workers: Vec<Address>)` | admin | 20% fee plus rounding dust to the platform, the other 80% split evenly across `workers`, then sets `Resolved` | `NotInitialized`, `QuestionNotFound`, `QuestionNotPending`, `NoWorkers` |
+| `refund(question_id)` | admin | Returns the full amount to the original payer and sets `Refunded` | `NotInitialized`, `QuestionNotFound`, `QuestionNotPending` |
+| `get_question(question_id)` | anyone | Reads the question | `QuestionNotFound` |
+
+### Storage
+
+| Key | Value | Storage type |
+|---|---|---|
+| `Admin`, `Token`, `Platform` | `Address` | instance |
+| `Question(u64)` | `{ payer, amount, status, created_at }` | persistent, TTL extended to 500,000 ledgers on every write |
+
+`Status` only moves `Pending → Resolved` or `Pending → Refunded`. Both settlement methods refuse to run on a question that isn't `Pending`, which is why a refund can never undo a payout.
+
+### Error codes
+
+`AlreadyInitialized = 1` · `NotInitialized = 2` · `InvalidAmount = 3` · `QuestionAlreadyExists = 4` · `QuestionNotFound = 5` · `QuestionNotPending = 6` · `NoWorkers = 7`. New codes are always added at the end; existing numbers never change.
+
+## Testing
+
+```bash
+cargo test
+```
+
+The tests cover: funds locked on submit; a duplicate submit; an invalid amount; an even split with the fee; rounding dust going to the platform (3 workers → 666,666 each plus 2 dust); resolving with zero workers; resolving twice; a full refund; refunding after a resolve; unknown IDs; initialising twice; and settling without admin auth.
+
+## Roadmap
+
+Each item links to its tracking issue. Work moves top to bottom: nothing goes to mainnet before Milestone 1 is done.
+
+### ✅ Milestone 0: Testnet v0.1 (done)
+- [x] Escrow contract: `submit / resolve / refund / get_question`, 12 unit tests, deployed to testnet
+- [x] Backend: 402 flow, live worker dispatch, Claude reconciliation with a deterministic fallback, fail-closed settlement
+- [x] Sponsored onboarding and fee-bumped payments (payers and workers need 0 XLM), with protections against abuse
+- [x] Worker app with multi-wallet connect, demo agents, and a headless wallet-connect check
+- [x] End-to-end proof on testnet: resolved, refunded, and zero-XLM paths
+- [x] Split into three repositories; landing page
+
+### 🔒 Milestone 1: Safety hardening (next, blocks everything else)
+- [ ] Extend the contract's instance TTL so it can't expire: [contract#1](https://github.com/StellarSage-xyz/stellarsage-contract/issues/1)
+- [ ] Stop question-ID squatting: minimum price on-chain [contract#2](https://github.com/StellarSage-xyz/stellarsage-contract/issues/2) and unguessable IDs [backend#1](https://github.com/StellarSage-xyz/stellarsage-backend/issues/1)
+- [ ] Let payers reclaim their payment after a timeout if the backend disappears: [contract#3](https://github.com/StellarSage-xyz/stellarsage-contract/issues/3)
+- [ ] Persist pending questions and refund orphaned payments after a restart: [backend#2](https://github.com/StellarSage-xyz/stellarsage-backend/issues/2)
+- [ ] Authenticate workers with a signed challenge: [backend#3](https://github.com/StellarSage-xyz/stellarsage-backend/issues/3), and fix the two-tab loop [app#1](https://github.com/StellarSage-xyz/stellarsage-app/issues/1)
+- [ ] Rate-limit `/oracle` and the sponsor routes: [backend#4](https://github.com/StellarSage-xyz/stellarsage-backend/issues/4)
+- [ ] Unit-test every fail-closed branch: [backend#8](https://github.com/StellarSage-xyz/stellarsage-backend/issues/8)
+
+### ⚙️ Milestone 2: Reliability and developer experience
+- [ ] Contract: reject duplicate workers [contract#4](https://github.com/StellarSage-xyz/stellarsage-contract/issues/4), cap workers [contract#5](https://github.com/StellarSage-xyz/stellarsage-contract/issues/5), emit events [contract#6](https://github.com/StellarSage-xyz/stellarsage-contract/issues/6), payout property tests [contract#9](https://github.com/StellarSage-xyz/stellarsage-contract/issues/9)
+- [ ] Backend: only fee-bump issued questions [backend#5](https://github.com/StellarSage-xyz/stellarsage-backend/issues/5), require payable workers [backend#6](https://github.com/StellarSage-xyz/stellarsage-backend/issues/6), result recovery via `GET /oracle/:id` [backend#7](https://github.com/StellarSage-xyz/stellarsage-backend/issues/7), golden-set evaluation for reconciliation [backend#9](https://github.com/StellarSage-xyz/stellarsage-backend/issues/9)
+- [ ] App: default the backend URL to the page's own origin [app#5](https://github.com/StellarSage-xyz/stellarsage-app/issues/5), browser test of the full worker flow [app#6](https://github.com/StellarSage-xyz/stellarsage-app/issues/6), worker-sim reconnects [app#8](https://github.com/StellarSage-xyz/stellarsage-app/issues/8)
+- [ ] CI in every repo: [contract#10](https://github.com/StellarSage-xyz/stellarsage-contract/issues/10) · [backend#10](https://github.com/StellarSage-xyz/stellarsage-backend/issues/10) · [app#10](https://github.com/StellarSage-xyz/stellarsage-app/issues/10)
+
+### 💸 Milestone 3: Worker experience
+- [ ] Earnings and payout history in the app: [app#2](https://github.com/StellarSage-xyz/stellarsage-app/issues/2)
+- [ ] Load the wallet kit only when Connect is clicked (smaller bundle): [app#3](https://github.com/StellarSage-xyz/stellarsage-app/issues/3)
+- [ ] Mobile and in-wallet-browser support: [app#4](https://github.com/StellarSage-xyz/stellarsage-app/issues/4)
+- [ ] Accessibility pass: [app#7](https://github.com/StellarSage-xyz/stellarsage-app/issues/7)
+- [ ] Remember the connected wallet: [app#9](https://github.com/StellarSage-xyz/stellarsage-app/issues/9)
+- [ ] Host the worker app, backend and landing page (no issue yet)
+
+### 🌐 Milestone 4: Mainnet
+- [ ] Two-step admin key rotation: [contract#7](https://github.com/StellarSage-xyz/stellarsage-contract/issues/7)
+- [ ] Decide on upgradability: [contract#8](https://github.com/StellarSage-xyz/stellarsage-contract/issues/8)
+- [ ] Keep the admin key in a KMS or HSM, not in an env file (no issue yet)
+- [ ] Independent security audit of the contract and the settlement path (no issue yet)
+- [ ] Switch to mainnet: network passphrase, RPC and Horizon URLs, real USDC asset contract (no issue yet)
+
+## Security model and known limitations
+
+| Who | Holds | Can do |
+|---|---|---|
+| Payer | Their own Stellar key | Sign `submit`. Gets a full refund unless a confident consensus is reached |
+| Worker | Their own Stellar key | Answer questions. Is paid by the contract and never signs a payout |
+| Backend / platform | The contract's admin key | Call `resolve` and `refund`. Pays sponsored fees and reserves |
+| Contract | The escrowed USDC | The only place funds sit between payment and settlement |
+
+**Known limitations in v0.1.** Each is tracked on the roadmap.
+- One admin key settles everything, and payers can't yet reclaim their own funds after a timeout.
+- Pending questions are kept in the backend's memory, so a restart after a payment can strand that payment.
+- A worker is only identified by an address on an open connection, so one person can pose as many workers.
+- There's no rate limiting, and each sponsored onboarding permanently locks about 1.5 XLM of platform funds.
+
+Found a vulnerability? See [SECURITY.md](SECURITY.md). Please don't open a public issue.
+
+## Contributing
+
+Issues and pull requests are welcome. Start with the [roadmap](#roadmap) and the [open issues](https://github.com/StellarSage-xyz/stellarsage-contract/issues), and read [CONTRIBUTING.md](CONTRIBUTING.md). Cross-repo changes (for example a new contract method the backend calls) need a linked PR in each repo they touch.
 
 ## License
 
-Apache-2.0
+[Apache-2.0](LICENSE)
