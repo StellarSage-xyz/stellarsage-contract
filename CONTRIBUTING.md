@@ -11,7 +11,7 @@ Thanks for helping. StellarSage spans three repositories:
 4. Open one PR per issue, with `Fixes #N` in the description, and tick the "Done when" boxes you've met.
 5. If a change crosses repos (for example a new contract method the backend calls), open a linked PR in each repo and say which one has to merge first.
 
-Sizes: **`size: trivial`** is small and self-contained; **`size: medium`** touches one component; **`size: high`** is cross-cutting or security-sensitive, so read the README's architecture section first.
+Sizes: **`size: trivial`** is small and self-contained; **`size: medium`** touches one component; **`size: high`** is cross-cutting or security-sensitive. For these, post a short design comment on the issue (approach, files touched, how you'll test it) and wait for a maintainer to approve it before writing code, because these changes touch escrowed funds or settlement.
 
 ## Checks to run before opening a PR
 
