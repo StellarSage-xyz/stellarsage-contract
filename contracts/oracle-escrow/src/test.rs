@@ -159,3 +159,8 @@ fn settlement_requires_admin_auth() {
     assert!(s.client.try_refund(&1).is_err());
     assert_eq!(s.client.get_question(&1).status, Status::Pending);
 }
+
+#[test]
+fn ci_failure_probe() {
+    assert_eq!(1, 2, "deliberate failure to prove CI goes red; reverted in the next commit");
+}
