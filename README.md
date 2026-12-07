@@ -9,6 +9,7 @@ Part of **StellarSage**, a pay-per-question human oracle settled on Stellar. See
 ## Contents
 
 - [What is StellarSage?](#what-is-stellarsage)
+- [Built on Stellar](#built-on-stellar)
 - [How it works](#how-it-works)
 - [Architecture and repositories](#architecture-and-repositories)
 - [This repository](#this-repository)
@@ -34,7 +35,31 @@ It's built for questions that software can't answer well alone: judgement calls,
 
 The escrow contract enforces this: each question can be settled only once, and only into one of those two states. The system fails closed: when in doubt, it refunds. Until it's settled, the payment waits in escrow. In v0.1 that wait depends on the backend staying up (see [known limitations](#security-model-and-known-limitations)).
 
-> **Status: v0.1, Stellar testnet only.** The full loop has run end to end on testnet ([payout](https://stellar.expert/explorer/testnet/tx/b60eb3fd19393e16a09e58c9455b2ec141e0d949ab4426c3dfdcaf0d4c803a37), [refund](https://stellar.expert/explorer/testnet/tx/310377138f45a970c3334014778e4dbd84d7ff408e89532af8756a5ab34420ad), [zero-XLM payment](https://stellar.expert/explorer/testnet/tx/4bd23f7c6b7dc14b92b0b76eb0e7057113b01456876a87673cfa7e0028fa14d4)). The contract has **not been audited**, nothing is hosted yet, and several safety items on the [roadmap](#roadmap) must land before mainnet. Don't use it with real funds.
+> **Status: v0.1, Stellar testnet only.** The full loop has run end to end on testnet ([payout](https://stellar.expert/explorer/testnet/tx/b60eb3fd19393e16a09e58c9455b2ec141e0d949ab4426c3dfdcaf0d4c803a37), [refund](https://stellar.expert/explorer/testnet/tx/310377138f45a970c3334014778e4dbd84d7ff408e89532af8756a5ab34420ad), [zero-XLM payment](https://stellar.expert/explorer/testnet/tx/4bd23f7c6b7dc14b92b0b76eb0e7057113b01456876a87673cfa7e0028fa14d4)). The contract has **not been audited**, only the landing page is hosted, and several safety items on the [roadmap](#roadmap) must land before mainnet. Don't use it with real funds.
+
+### Verify it in 2 minutes
+
+- **Landing page:** [https://stellarsage-xyz.github.io/stellarsage-app/](https://stellarsage-xyz.github.io/stellarsage-app/)
+- **Escrow contract on testnet:** [`CA2I…7PBW` on stellar.expert](https://stellar.expert/explorer/testnet/contract/CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW)
+- **A resolved question** (0.25 USDC escrowed, split between the matching workers and the platform): [b60eb3fd…](https://stellar.expert/explorer/testnet/tx/b60eb3fd19393e16a09e58c9455b2ec141e0d949ab4426c3dfdcaf0d4c803a37)
+- **A refunded question** (workers disagreed, so the payer got 100% back): [310377…](https://stellar.expert/explorer/testnet/tx/310377138f45a970c3334014778e4dbd84d7ff408e89532af8756a5ab34420ad)
+- **A zero-XLM payment** (the asker held no XLM; the platform paid the fee by fee-bump): [4bd23f7c…](https://stellar.expert/explorer/testnet/tx/4bd23f7c6b7dc14b92b0b76eb0e7057113b01456876a87673cfa7e0028fa14d4)
+- **CI on every PR:** [contract](https://github.com/StellarSage-xyz/stellarsage-contract/actions/workflows/ci.yml) · [backend](https://github.com/StellarSage-xyz/stellarsage-backend/actions/workflows/ci.yml) · [app](https://github.com/StellarSage-xyz/stellarsage-app/actions/workflows/ci.yml)
+
+The worker app and the oracle API are not hosted yet; run them locally with [Getting started](#getting-started).
+
+## Built on Stellar
+
+| Stellar feature | Used in | What it does here |
+|---|---|---|
+| **Soroban smart contract** (Rust, `soroban-sdk` 23) | contract | Holds each question's USDC in escrow and settles it exactly once: resolve or refund |
+| **USDC through the Stellar Asset Contract** (SEP-41 token interface) | contract, backend | Payments, payouts and refunds are SAC `transfer` calls on Circle's testnet USDC |
+| **Stellar RPC** (`simulateTransaction`, `prepareTransaction`, `sendTransaction`, `getTransaction`) | backend, demo-agent | Builds, simulates and submits every contract call |
+| **Sponsored reserves** (CAP-33) | backend | The platform pays the XLM reserve for a new worker's account and USDC trustline |
+| **Fee-bump transactions** (CAP-15) | backend | The platform pays the network fee, so an asker can pay with zero XLM |
+| **Horizon** | backend | Loads accounts and submits the classic onboarding transaction |
+| **Stellar Wallets Kit** 2.8 | app | Multi-wallet connect and signing (Freighter, xBull, Albedo, LOBSTR and others) |
+| **`@stellar/stellar-sdk`** 17 and **stellar CLI** 27 | all | Transaction building and XDR; contract build, optimisation and deploy |
 
 ## How it works
 
