@@ -1,6 +1,6 @@
 # stellarsage-contract
 
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) ![Network: Stellar testnet](https://img.shields.io/badge/network-Stellar%20testnet-7d00ff) ![Status: v0.1 testnet](https://img.shields.io/badge/status-v0.1%20testnet-orange) [![Issues](https://img.shields.io/github/issues/StellarSage-xyz/stellarsage-contract)](https://github.com/StellarSage-xyz/stellarsage-contract/issues)
+[![CI](https://github.com/StellarSage-xyz/stellarsage-contract/actions/workflows/ci.yml/badge.svg)](https://github.com/StellarSage-xyz/stellarsage-contract/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE) ![Network: Stellar testnet](https://img.shields.io/badge/network-Stellar%20testnet-7d00ff) ![Status: v0.1 testnet](https://img.shields.io/badge/status-v0.1%20testnet-orange) [![Issues](https://img.shields.io/github/issues/StellarSage-xyz/stellarsage-contract)](https://github.com/StellarSage-xyz/stellarsage-contract/issues)
 
 > The Soroban escrow contract behind StellarSage: it locks each question's USDC and releases it exactly once, either to the workers who answered or back to the payer.
 
