@@ -241,7 +241,7 @@ This describes v0.2. A question is identified by **`(payer, question_id)`**, so 
 
 `Status` only moves `Pending → Resolved` or `Pending → Refunded`. No settlement method runs on a question that isn't `Pending`, which is why a refund can never undo a payout.
 
-The deployment and every successful `submit`, `resolve`, `refund` and `reclaim` extend the contract instance and its code to 500,000 ledgers (about 29 days) once fewer than 100,000 remain. Question entries follow the same rule on every write. If the contract gets no calls for that long, its entries are archived, not deleted, and must be restored before use.
+Every write extends a question entry to 500,000 ledgers (about 29 days) once fewer than 100,000 remain. The contract instance and its code live longer on a rolling basis: the deployment, `resolve` and `refund` extend them to 257,280 ledgers (about 15 days) once fewer than 240,000 remain. `submit` and `reclaim` never do, because rent for the code is large (measured on testnet: about 4.5 XLM for 400,000 ledgers) and would land on whichever user happened to call next. The admin account pays it instead, about a day at a time while questions are being settled, so keep that account funded with XLM. If nothing is settled for about two weeks, the instance and code are archived; no funds are lost, but the next call has to restore them first.
 
 ### Events
 
@@ -284,7 +284,7 @@ The tests cover:
 - **Resolve:** fee, split and dust; zero, duplicate, 20 and 21 workers; an amount of 1; the largest possible amount; a worker who can't be paid.
 - **Refund and reclaim:** full refunds; reclaim before, exactly at and after the timeout; reclaim with no signatures; settling twice in every order.
 - **Auth:** `submit` needs the payer, and `resolve` and `refund` reject every signer but the admin.
-- **TTL and events:** every state-changing call extends the instance and emits exactly one event.
+- **TTL and events:** settlements extend the instance in small steps, calls that users pay for never do, and every state-changing call emits exactly one event.
 - **Payout property:** for 1 to 20 workers and fixed plus seeded pseudo-random amounts up to `i64::MAX`, platform + n × share equals the amount, dust is smaller than n, no transfer is zero, and escrow ends at 0.
 
 ## Roadmap

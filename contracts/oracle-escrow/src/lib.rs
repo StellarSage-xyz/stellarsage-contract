@@ -16,8 +16,14 @@ const PLATFORM_FEE_DIVISOR: i128 = 5;
 const MAX_WORKERS: u32 = 20;
 /// Ledgers after `submit` before `reclaim` opens (about 1 hour at 5s per ledger).
 const REFUND_TIMEOUT_LEDGERS: u32 = 720;
-const TTL_THRESHOLD: u32 = 100_000;
-const TTL_EXTEND_TO: u32 = 500_000;
+/// Lifetime of a question entry, prepaid by its `submit` (a few hundred bytes).
+const QUESTION_TTL_THRESHOLD: u32 = 100_000;
+const QUESTION_TTL_EXTEND_TO: u32 = 500_000;
+/// Lifetime of the instance and the contract code. Rent for the code is by far the
+/// biggest cost here, so only the deployer and the admin's settlements ever pay it, in
+/// steps of about one day: a payer must never be charged weeks of contract rent.
+const INSTANCE_TTL_THRESHOLD: u32 = 240_000; // about 2 weeks at 5s per ledger
+const INSTANCE_TTL_EXTEND_TO: u32 = INSTANCE_TTL_THRESHOLD + 17_280; // plus 1 day
 
 #[contracttype]
 #[derive(Clone)]
@@ -109,11 +115,11 @@ fn config(env: &Env, key: DataKey) -> Address {
     env.storage().instance().get(&key).unwrap()
 }
 
-/// Keeps the instance (config) and the contract code alive.
+/// Keeps the instance (config) and the contract code alive. Not for calls that users pay for.
 fn extend_instance(env: &Env) {
     env.storage()
         .instance()
-        .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
 }
 
 fn load(env: &Env, payer: &Address, question_id: u64) -> Result<Question, ContractError> {
@@ -136,7 +142,7 @@ fn save(env: &Env, question_id: u64, q: &Question) {
     env.storage().persistent().set(&key, q);
     env.storage()
         .persistent()
-        .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        .extend_ttl(&key, QUESTION_TTL_THRESHOLD, QUESTION_TTL_EXTEND_TO);
 }
 
 /// Transfers out of escrow. Skips zero amounts, which some tokens reject.
@@ -173,7 +179,6 @@ impl OracleEscrow {
         amount: i128,
     ) -> Result<(), ContractError> {
         payer.require_auth();
-        extend_instance(&env);
         if amount <= 0 {
             return Err(ContractError::InvalidAmount);
         }
@@ -252,7 +257,6 @@ impl OracleEscrow {
     /// Returns the full amount to the payer once the question has been pending for
     /// `REFUND_TIMEOUT_LEDGERS`. Anyone can call it; the money only goes to the payer.
     pub fn reclaim(env: Env, payer: Address, question_id: u64) -> Result<(), ContractError> {
-        extend_instance(&env);
         let q = load_pending(&env, &payer, question_id)?;
         if env.ledger().sequence() < q.created_at.saturating_add(REFUND_TIMEOUT_LEDGERS) {
             return Err(ContractError::TimeoutNotReached);

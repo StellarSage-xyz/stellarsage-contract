@@ -503,7 +503,7 @@ fn reclaim_unknown_question_fails() {
 // ---- TTL ----
 
 #[test]
-fn every_mutating_call_extends_the_instance_ttl() {
+fn only_settlements_pay_the_contract_rent() {
     let s = setup();
     let ttl = || s.env.as_contract(&s.contract, || s.env.storage().instance().get_ttl());
     let nearly_expire = || {
@@ -511,30 +511,44 @@ fn every_mutating_call_extends_the_instance_ttl() {
         advance(&s.env, left - 10);
         assert_eq!(ttl(), 10);
     };
-    assert_eq!(ttl(), TTL_EXTEND_TO); // set by the constructor
+    assert_eq!(ttl(), INSTANCE_TTL_EXTEND_TO); // set by the constructor
 
+    // However low it is, a user's call never tops it up: that could cost whole XLM.
     nearly_expire();
-    s.client.submit(&s.payer, &1, &AMOUNT);
-    assert_eq!(ttl(), TTL_EXTEND_TO);
-    s.client.submit(&s.payer, &2, &AMOUNT);
-    s.client.submit(&s.payer, &3, &AMOUNT);
+    for id in 1..=3 {
+        s.client.submit(&s.payer, &id, &AMOUNT);
+    }
+    assert_eq!(ttl(), 10);
 
-    nearly_expire();
     s.client.resolve(&s.payer, &1, &workers(&s.env, 1));
-    assert_eq!(ttl(), TTL_EXTEND_TO);
+    assert_eq!(ttl(), INSTANCE_TTL_EXTEND_TO);
 
     nearly_expire();
     s.client.refund(&s.payer, &2);
-    assert_eq!(ttl(), TTL_EXTEND_TO);
+    assert_eq!(ttl(), INSTANCE_TTL_EXTEND_TO);
 
     nearly_expire();
     s.client.reclaim(&s.payer, &3);
-    assert_eq!(ttl(), TTL_EXTEND_TO);
+    assert_eq!(ttl(), 10);
 
-    // Question entries are extended on write too.
+    // Question entries are extended on write.
     let q = DataKey::Question(s.payer.clone(), 3);
     let q_ttl = s.env.as_contract(&s.contract, || s.env.storage().persistent().get_ttl(&q));
-    assert_eq!(q_ttl, TTL_EXTEND_TO);
+    assert_eq!(q_ttl, QUESTION_TTL_EXTEND_TO);
+}
+
+#[test]
+fn a_busy_contract_pays_rent_in_small_daily_steps() {
+    let s = setup();
+    let ttl = || s.env.as_contract(&s.contract, || s.env.storage().instance().get_ttl());
+    for id in 0..40 {
+        s.client.submit(&s.payer, &id, &1);
+        let before = ttl();
+        s.client.refund(&s.payer, &id);
+        assert!(ttl() - before <= 17_280 + 8_640, "one step prepaid too much rent");
+        assert!(ttl() >= INSTANCE_TTL_THRESHOLD);
+        advance(&s.env, 8_640); // two settlements a day
+    }
 }
 
 // ---- events ----
