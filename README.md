@@ -33,14 +33,16 @@ It's built for questions that software can't answer well alone: judgement calls,
 | **Resolved** | Enough workers answered and a confident majority agreed | 80% is split evenly across the workers who matched the consensus, and 20% goes to the platform |
 | **Refunded** | Too few answers, no clear majority, or the payout failed for any reason | 100% goes back to the payer |
 
-The escrow contract enforces this: each question can be settled only once, and only into one of those two states. The system fails closed: when in doubt, it refunds. Until it's settled, the payment waits in escrow. In v0.1 that wait depends on the backend staying up (see [known limitations](#security-model-and-known-limitations)).
+The escrow contract enforces this: each question can be settled only once, and only into one of those two states. The system fails closed: when in doubt, it refunds. Until it's settled, the payment waits in escrow. From v0.2, if the backend never settles it, anyone can trigger a full refund to the payer after 720 ledgers (about 1 hour).
 
-> **Status: v0.1, Stellar testnet only.** The full loop has run end to end on testnet ([payout](https://stellar.expert/explorer/testnet/tx/b60eb3fd19393e16a09e58c9455b2ec141e0d949ab4426c3dfdcaf0d4c803a37), [refund](https://stellar.expert/explorer/testnet/tx/310377138f45a970c3334014778e4dbd84d7ff408e89532af8756a5ab34420ad), [zero-XLM payment](https://stellar.expert/explorer/testnet/tx/4bd23f7c6b7dc14b92b0b76eb0e7057113b01456876a87673cfa7e0028fa14d4)). The contract has **not been audited**, only the landing page is hosted, and several safety items on the [roadmap](#roadmap) must land before mainnet. Don't use it with real funds.
+> **This branch is v0.2. The live testnet contract linked in this README is still v0.1** until a v0.2 deployment is made. v0.1 uses `initialize`, identifies questions by `question_id` alone, and has no `reclaim` or events, so the [reference](#reference) below does not describe it. v0.2 has been tested locally only.
+
+> **Status: v0.1 live, Stellar testnet only.** The full loop has run end to end on testnet ([payout](https://stellar.expert/explorer/testnet/tx/b60eb3fd19393e16a09e58c9455b2ec141e0d949ab4426c3dfdcaf0d4c803a37), [refund](https://stellar.expert/explorer/testnet/tx/310377138f45a970c3334014778e4dbd84d7ff408e89532af8756a5ab34420ad), [zero-XLM payment](https://stellar.expert/explorer/testnet/tx/4bd23f7c6b7dc14b92b0b76eb0e7057113b01456876a87673cfa7e0028fa14d4)). The contract has **not been audited**, only the landing page is hosted, and several safety items on the [roadmap](#roadmap) must land before mainnet. Don't use it with real funds.
 
 ### Verify it in 2 minutes
 
 - **Landing page:** [https://stellarsage-xyz.github.io/stellarsage-app/](https://stellarsage-xyz.github.io/stellarsage-app/)
-- **Escrow contract on testnet:** [`CA2I…7PBW` on stellar.expert](https://stellar.expert/explorer/testnet/contract/CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW)
+- **Escrow contract on testnet (v0.1):** [`CA2I…7PBW` on stellar.expert](https://stellar.expert/explorer/testnet/contract/CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW)
 - **A resolved question** (0.25 USDC escrowed, split between the matching workers and the platform): [b60eb3fd…](https://stellar.expert/explorer/testnet/tx/b60eb3fd19393e16a09e58c9455b2ec141e0d949ab4426c3dfdcaf0d4c803a37)
 - **A refunded question** (workers disagreed, so the payer got 100% back): [310377…](https://stellar.expert/explorer/testnet/tx/310377138f45a970c3334014778e4dbd84d7ff408e89532af8756a5ab34420ad)
 - **A zero-XLM payment** (the asker held no XLM; the platform paid the fee by fee-bump): [4bd23f7c…](https://stellar.expert/explorer/testnet/tx/4bd23f7c6b7dc14b92b0b76eb0e7057113b01456876a87673cfa7e0028fa14d4)
@@ -80,7 +82,7 @@ StellarSage has three kinds of user.
 
 ### 3. Operator: runs the platform
 
-Deploys the escrow contract, holds its admin key in the backend, and runs the backend. The admin key is the only key that can settle (`resolve` or `refund`). It can never move a payer's money anywhere except to the matching workers or back to the payer.
+Deploys the escrow contract, holds its admin key in the backend, and runs the backend. The admin key is the only key that can call `resolve` or `refund`. Whoever holds it chooses which addresses `resolve` pays, so it must be kept safe; the contract fixes the 80/20 split and allows each question to be settled only once.
 
 ### One paid question, end to end
 
@@ -102,12 +104,13 @@ sequenceDiagram
     W->>B: POST /app/answer (until quorum or timeout)
     B->>L: reconcile answers (exact-match vote if unavailable)
     alt confident consensus
-        B->>C: resolve(questionId, matching workers)
+        B->>C: resolve(payer, questionId, matching workers)
         C-->>W: share each, fee + dust to platform
     else anything else
-        B->>C: refund(questionId)
+        B->>C: refund(payer, questionId)
         C-->>A: full 0.25 USDC back
     end
+    Note over A,C: If the backend never settles, anyone can call<br/>reclaim(payer, questionId) after 720 ledgers: full refund to the payer
     B-->>A: 200 {outcome, answer or reason, tx hash}
 ```
 
@@ -149,9 +152,10 @@ flowchart LR
 - **app → backend:** the worker app and the demo agents use the backend's HTTP API (`/oracle`, `/sponsor/*`, `/app/events`, `/app/answer`). They don't hold any platform secrets.
 - **backend → contract:** the backend is the **only** caller of `resolve` and `refund`, signing with the contract's admin key. It reads payment state through a free, read-only `get_question` simulation.
 - **payers → contract:** payers sign `submit` themselves, so the backend never holds payer or worker keys.
+- **anyone → contract:** `reclaim` needs no signature from the payer or the platform. It only ever pays the payer, and only after the timeout.
 - **Shared settings:** the contract ID (`ORACLE_CONTRACT_ID` in the backend) and the USDC asset (code, issuer and asset contract ID) must match across all three repos.
 
-**Live on testnet:** contract [`CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW`](https://stellar.expert/explorer/testnet/contract/CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW) · USDC asset contract `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` (Circle testnet issuer `GBBD47…FLA5`).
+**Live on testnet (v0.1, not yet v0.2):** contract [`CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW`](https://stellar.expert/explorer/testnet/contract/CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW) · USDC asset contract `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` (Circle testnet issuer `GBBD47…FLA5`).
 
 ### Economics
 
@@ -176,7 +180,7 @@ stellarsage-contract/
     ├── Cargo.toml
     └── src/
         ├── lib.rs                # contract: storage, types, errors, methods
-        └── test.rs               # 12 unit tests (mocked auth, test USDC asset contract)
+        └── test.rs               # 32 tests (mocked auth, test USDC asset contract)
 ```
 
 ## Getting started
@@ -185,48 +189,88 @@ stellarsage-contract/
 
 ```bash
 git clone https://github.com/StellarSage-xyz/stellarsage-contract && cd stellarsage-contract
-cargo test                  # 12 tests
-stellar contract build      # → target/wasm32v1-none/release/oracle_escrow.wasm (~7 KB)
+cargo test                  # 32 tests
+stellar contract build      # → target/wasm32v1-none/release/oracle_escrow.wasm (9,461 bytes; CI limit 10,240)
 ```
 
-**Deploy and initialise on testnet:**
+**Deploy on testnet.** The constructor arguments go after `--`. Setup happens in the same transaction as the deployment, so nobody can configure the contract before you do.
 
 ```bash
 stellar keys generate admin --network testnet --fund
 stellar contract deploy --wasm target/wasm32v1-none/release/oracle_escrow.wasm \
-  --source admin --network testnet                       # prints <CONTRACT_ID>
-stellar contract invoke --id <CONTRACT_ID> --source admin --network testnet -- initialize \
+  --source admin --network testnet -- \
   --admin $(stellar keys address admin) \
   --token CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA \
-  --platform $(stellar keys address admin)
+  --platform $(stellar keys address admin)               # prints <CONTRACT_ID>
 ```
+
+Check the three addresses before you deploy: they can never be changed.
 
 **Next:** put `<CONTRACT_ID>` and the admin key into [stellarsage-backend](https://github.com/StellarSage-xyz/stellarsage-backend) as `ORACLE_CONTRACT_ID`, `PLATFORM_SECRET` and `PLATFORM_ADDRESS`. The platform account needs a USDC trustline to receive fees.
 
 ## Reference
 
+This describes v0.2. A question is identified by **`(payer, question_id)`**, so two payers can use the same `question_id` without affecting each other, and nobody can occupy another payer's ID.
+
 ### Methods
 
 | Method | Who must sign | Effect | Errors |
 |---|---|---|---|
-| `initialize(admin, token, platform)` | admin | One-time setup | `AlreadyInitialized` |
-| `submit(payer, question_id: u64, amount: i128)` | payer | Moves `amount` from the payer into escrow and creates a `Pending` question | `NotInitialized`, `InvalidAmount`, `QuestionAlreadyExists` |
-| `resolve(question_id, workers: Vec<Address>)` | admin | 20% fee plus rounding dust to the platform, the other 80% split evenly across `workers`, then sets `Resolved` | `NotInitialized`, `QuestionNotFound`, `QuestionNotPending`, `NoWorkers` |
-| `refund(question_id)` | admin | Returns the full amount to the original payer and sets `Refunded` | `NotInitialized`, `QuestionNotFound`, `QuestionNotPending` |
-| `get_question(question_id)` | anyone | Reads the question | `QuestionNotFound` |
+| `__constructor(admin, token, platform)` | deployer | Runs once, as part of the deployment | none |
+| `submit(payer, question_id: u64, amount: i128)` | payer | Moves `amount` from the payer into escrow and creates a `Pending` question | `InvalidAmount`, `QuestionAlreadyExists` |
+| `resolve(payer, question_id, workers: Vec<Address>)` | admin | 20% fee plus rounding dust to the platform, the other 80% split evenly across `workers`, then sets `Resolved` | `QuestionNotFound`, `QuestionNotPending`, `NoWorkers`, `TooManyWorkers`, `DuplicateWorker` |
+| `refund(payer, question_id)` | admin | Returns the full amount to the payer and sets `Refunded` | `QuestionNotFound`, `QuestionNotPending` |
+| `reclaim(payer, question_id)` | anyone | Same as `refund`, but only from ledger `created_at + 720` (about 1 hour) | `QuestionNotFound`, `QuestionNotPending`, `TimeoutNotReached` |
+| `get_question(payer, question_id)` | anyone | Reads `{ payer, amount, status, created_at }` | `QuestionNotFound` |
 
-### Storage
+**Limits and rules**
+
+- `resolve` takes **1 to 20 workers**. Duplicates are rejected, not merged, because a duplicate means the caller has a bug. Callers should cap their quorum at 20.
+- `resolve` is all or nothing. If any one worker can't receive the token (for example, no trustline), the whole call fails, the question stays `Pending`, and it can still be refunded.
+- Zero-value transfers are skipped. This only matters for tiny amounts, where the fee or the share rounds down to 0.
+- `submit` accepts any amount above 0. The contract doesn't know the price, so the backend must check `amount` before it dispatches a question.
+- From the timeout on, `reclaim` can race with a late `resolve`. Whichever lands first wins, and the other fails with `QuestionNotPending`.
+- **Callers must check `created_at` before dispatching a question.** If the timeout has passed, or could pass while workers are answering, the payer could get both the answer and the refund. Dispatch only when enough ledgers remain to finish and settle.
+
+### Storage and TTL
 
 | Key | Value | Storage type |
 |---|---|---|
 | `Admin`, `Token`, `Platform` | `Address` | instance |
-| `Question(u64)` | `{ payer, amount, status, created_at }` | persistent, TTL extended to 500,000 ledgers on every write |
+| `Question(Address, u64)` (payer, question_id) | `{ payer, amount, status, created_at }` | persistent |
 
-`Status` only moves `Pending → Resolved` or `Pending → Refunded`. Both settlement methods refuse to run on a question that isn't `Pending`, which is why a refund can never undo a payout.
+`Status` only moves `Pending → Resolved` or `Pending → Refunded`. No settlement method runs on a question that isn't `Pending`, which is why a refund can never undo a payout.
+
+Every write extends a question entry to 500,000 ledgers (about 29 days) once fewer than 100,000 remain. The contract instance and its code live longer on a rolling basis: the deployment, `resolve` and `refund` extend them to 257,280 ledgers (about 15 days) once fewer than 240,000 remain. `submit` and `reclaim` never do, because rent for the code is large (measured on testnet: about 4.5 XLM for 400,000 ledgers) and would land on whichever user happened to call next. The admin account pays it instead, about a day at a time while questions are being settled, so keep that account funded with XLM. If nothing is settled for about two weeks, the instance and code are archived; no funds are lost, but the next call has to restore them first.
+
+### Events
+
+Each state-changing call emits exactly one event of its own, next to the token contract's `transfer` events. The data is a map with the field names shown.
+
+| Topics | Data |
+|---|---|
+| `"submit", payer, question_id` | `{ amount }` |
+| `"resolve", payer, question_id` | `{ workers, share, platform_amount }`: `share` is paid to each worker, `platform_amount` is fee plus dust |
+| `"refund", payer, question_id` | `{ amount }` |
+| `"reclaim", payer, question_id` | `{ amount }` |
 
 ### Error codes
 
-`AlreadyInitialized = 1` · `NotInitialized = 2` · `InvalidAmount = 3` · `QuestionAlreadyExists = 4` · `QuestionNotFound = 5` · `QuestionNotPending = 6` · `NoWorkers = 7`. New codes are always added at the end; existing numbers never change.
+`InvalidAmount = 3` · `QuestionAlreadyExists = 4` · `QuestionNotFound = 5` · `QuestionNotPending = 6` · `NoWorkers = 7` · `DuplicateWorker = 8` · `TooManyWorkers = 9` · `TimeoutNotReached = 10`. New codes are always added at the end; existing numbers never change. Codes 1 and 2 belonged to v0.1's `initialize` and won't be reused.
+
+### Immutability and migration
+
+**Decision: the contract is immutable.** It has no upgrade method and no setters. An upgrade key could replace the payout rules while funds are in escrow, so payers would have to trust that key with everything. Without one, the deployed code is the whole promise. The cost is that a bug fix, or a change of admin or platform address, needs a new contract. Questions are short-lived, so there is little state to move.
+
+To migrate (this runbook has not been rehearsed on testnet yet):
+
+1. Build the new version, run the tests, and deploy it with the constructor arguments above. Record the new contract ID and wasm hash.
+2. Try `submit` → `resolve` and `submit` → `refund` on the new contract with a test payer.
+3. Stop issuing new questions against the old contract. Wait until every issued payment request has expired.
+4. Drain the old contract: let the backend settle each `Pending` question. Keep the old admin key until this is finished.
+5. Set `ORACLE_CONTRACT_ID` to the new ID in the backend, restart it, and update the ID wherever the app and READMEs show it.
+6. For anything still `Pending` on the old contract, call `reclaim(payer, question_id)` once its timeout passes. v0.1 has no `reclaim`, so when moving from v0.1 the admin must `refund` those questions instead.
+7. Check that the old contract's token balance is 0, then retire its admin key.
 
 ## Testing
 
@@ -234,11 +278,18 @@ stellar contract invoke --id <CONTRACT_ID> --source admin --network testnet -- i
 cargo test
 ```
 
-The tests cover: funds locked on submit; a duplicate submit; an invalid amount; an even split with the fee; rounding dust going to the platform (3 workers → 666,666 each plus 2 dust); resolving with zero workers; resolving twice; a full refund; refunding after a resolve; unknown IDs; initialising twice; and settling without admin auth.
+The tests cover:
+
+- **Submit:** funds locked, duplicate and reused IDs, two payers using the same ID, invalid amounts, not enough balance.
+- **Resolve:** fee, split and dust; zero, duplicate, 20 and 21 workers; an amount of 1; the largest possible amount; a worker who can't be paid.
+- **Refund and reclaim:** full refunds; reclaim before, exactly at and after the timeout; reclaim with no signatures; settling twice in every order.
+- **Auth:** `submit` needs the payer, and `resolve` and `refund` reject every signer but the admin.
+- **TTL and events:** settlements extend the instance in small steps, calls that users pay for never do, and every state-changing call emits exactly one event.
+- **Payout property:** for 1 to 20 workers and fixed plus seeded pseudo-random amounts up to `i64::MAX`, platform + n × share equals the amount, dust is smaller than n, no transfer is zero, and escrow ends at 0.
 
 ## Roadmap
 
-Each item links to its tracking issue. Work moves top to bottom: nothing goes to mainnet before Milestone 1 is done.
+Each item links to its tracking issue. Ticked contract items are done in the v0.2 code and are not live until v0.2 is deployed. Work moves top to bottom: nothing goes to mainnet before Milestone 1 is done.
 
 ### ✅ Milestone 0: Testnet v0.1 (done)
 - [x] Escrow contract: `submit / resolve / refund / get_question`, 12 unit tests, deployed to testnet
@@ -249,16 +300,17 @@ Each item links to its tracking issue. Work moves top to bottom: nothing goes to
 - [x] Split into three repositories; landing page
 
 ### 🔒 Milestone 1: Safety hardening (next, blocks everything else)
-- [ ] Extend the contract's instance TTL so it can't expire: [contract#1](https://github.com/StellarSage-xyz/stellarsage-contract/issues/1)
-- [ ] Stop question-ID squatting: minimum price on-chain [contract#2](https://github.com/StellarSage-xyz/stellarsage-contract/issues/2) and unguessable IDs [backend#1](https://github.com/StellarSage-xyz/stellarsage-backend/issues/1)
-- [ ] Let payers reclaim their payment after a timeout if the backend disappears: [contract#3](https://github.com/StellarSage-xyz/stellarsage-contract/issues/3)
+- [x] Extend the contract's instance TTL so it can't expire: [contract#1](https://github.com/StellarSage-xyz/stellarsage-contract/issues/1)
+- [x] Stop question-ID squatting on-chain by keying questions by payer: [contract#2](https://github.com/StellarSage-xyz/stellarsage-contract/issues/2)
+- [ ] Unguessable question IDs: [backend#1](https://github.com/StellarSage-xyz/stellarsage-backend/issues/1)
+- [x] Let payers reclaim their payment after a timeout if the backend disappears: [contract#3](https://github.com/StellarSage-xyz/stellarsage-contract/issues/3)
 - [ ] Persist pending questions and refund orphaned payments after a restart: [backend#2](https://github.com/StellarSage-xyz/stellarsage-backend/issues/2)
 - [ ] Authenticate workers with a signed challenge: [backend#3](https://github.com/StellarSage-xyz/stellarsage-backend/issues/3), and fix the two-tab loop [app#1](https://github.com/StellarSage-xyz/stellarsage-app/issues/1)
 - [ ] Rate-limit `/oracle` and the sponsor routes: [backend#4](https://github.com/StellarSage-xyz/stellarsage-backend/issues/4)
 - [ ] Unit-test every fail-closed branch: [backend#8](https://github.com/StellarSage-xyz/stellarsage-backend/issues/8)
 
 ### ⚙️ Milestone 2: Reliability and developer experience
-- [ ] Contract: reject duplicate workers [contract#4](https://github.com/StellarSage-xyz/stellarsage-contract/issues/4), cap workers [contract#5](https://github.com/StellarSage-xyz/stellarsage-contract/issues/5), emit events [contract#6](https://github.com/StellarSage-xyz/stellarsage-contract/issues/6), payout property tests [contract#9](https://github.com/StellarSage-xyz/stellarsage-contract/issues/9)
+- [x] Contract: reject duplicate workers [contract#4](https://github.com/StellarSage-xyz/stellarsage-contract/issues/4), cap workers [contract#5](https://github.com/StellarSage-xyz/stellarsage-contract/issues/5), emit events [contract#6](https://github.com/StellarSage-xyz/stellarsage-contract/issues/6), payout property tests [contract#9](https://github.com/StellarSage-xyz/stellarsage-contract/issues/9)
 - [ ] Backend: only fee-bump issued questions [backend#5](https://github.com/StellarSage-xyz/stellarsage-backend/issues/5), require payable workers [backend#6](https://github.com/StellarSage-xyz/stellarsage-backend/issues/6), result recovery via `GET /oracle/:id` [backend#7](https://github.com/StellarSage-xyz/stellarsage-backend/issues/7), golden-set evaluation for reconciliation [backend#9](https://github.com/StellarSage-xyz/stellarsage-backend/issues/9)
 - [ ] App: default the backend URL to the page's own origin [app#5](https://github.com/StellarSage-xyz/stellarsage-app/issues/5), browser test of the full worker flow [app#6](https://github.com/StellarSage-xyz/stellarsage-app/issues/6), worker-sim reconnects [app#8](https://github.com/StellarSage-xyz/stellarsage-app/issues/8)
 - [ ] CI in every repo: [contract#10](https://github.com/StellarSage-xyz/stellarsage-contract/issues/10) · [backend#10](https://github.com/StellarSage-xyz/stellarsage-backend/issues/10) · [app#10](https://github.com/StellarSage-xyz/stellarsage-app/issues/10)
@@ -273,7 +325,8 @@ Each item links to its tracking issue. Work moves top to bottom: nothing goes to
 
 ### 🌐 Milestone 4: Mainnet
 - [ ] Two-step admin key rotation: [contract#7](https://github.com/StellarSage-xyz/stellarsage-contract/issues/7)
-- [ ] Decide on upgradability: [contract#8](https://github.com/StellarSage-xyz/stellarsage-contract/issues/8)
+- [x] Decide on upgradability: immutable, see [Immutability and migration](#immutability-and-migration), [contract#8](https://github.com/StellarSage-xyz/stellarsage-contract/issues/8)
+- [ ] Rehearse the migration runbook on testnet: [contract#8](https://github.com/StellarSage-xyz/stellarsage-contract/issues/8)
 - [ ] Keep the admin key in a KMS or HSM, not in an env file (no issue yet)
 - [ ] Independent security audit of the contract and the settlement path (no issue yet)
 - [ ] Switch to mainnet: network passphrase, RPC and Horizon URLs, real USDC asset contract (no issue yet)
@@ -282,13 +335,14 @@ Each item links to its tracking issue. Work moves top to bottom: nothing goes to
 
 | Who | Holds | Can do |
 |---|---|---|
-| Payer | Their own Stellar key | Sign `submit`. Gets a full refund unless a confident consensus is reached |
+| Payer | Their own Stellar key | Sign `submit`. Gets a full refund unless a confident consensus is reached. Can `reclaim` after the timeout |
 | Worker | Their own Stellar key | Answer questions. Is paid by the contract and never signs a payout |
-| Backend / platform | The contract's admin key | Call `resolve` and `refund`. Pays sponsored fees and reserves |
+| Backend / platform | The contract's admin key | Call `resolve` and `refund`, choosing which addresses are paid. Pays sponsored fees and reserves |
 | Contract | The escrowed USDC | The only place funds sit between payment and settlement |
 
-**Known limitations in v0.1.** Each is tracked on the roadmap.
-- One admin key settles everything, and payers can't yet reclaim their own funds after a timeout.
+**Known limitations.**
+- One admin key settles everything, and it can't be rotated ([contract#7](https://github.com/StellarSage-xyz/stellarsage-contract/issues/7)). Until a question is settled or reclaimed, a stolen admin key could `resolve` it to any addresses.
+- On the live v0.1 contract, payers can't reclaim their own funds after a timeout. v0.2 fixes this.
 - Pending questions are kept in the backend's memory, so a restart after a payment can strand that payment.
 - A worker is only identified by an address on an open connection, so one person can pose as many workers.
 - There's no rate limiting, and each sponsored onboarding permanently locks about 1.5 XLM of platform funds.
