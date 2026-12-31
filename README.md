@@ -35,14 +35,14 @@ It's built for questions that software can't answer well alone: judgement calls,
 
 The escrow contract enforces this: each question can be settled only once, and only into one of those two states. The system fails closed: when in doubt, it refunds. Until it's settled, the payment waits in escrow. From v0.2, if the backend never settles it, anyone can trigger a full refund to the payer after 720 ledgers (about 1 hour).
 
-> **This branch is v0.2. The live testnet contract linked in this README is still v0.1** until a v0.2 deployment is made. v0.1 uses `initialize`, identifies questions by `question_id` alone, and has no `reclaim` or events, so the [reference](#reference) below does not describe it. v0.2 has been tested locally only.
+> **v0.2 is live on testnet** since 31 December 2026. The earlier v0.1 contract used `initialize`, identified questions by `question_id` alone, and had no `reclaim` or events; the v0.2 backend and app don't work with it. The contract is unaudited: testnet only.
 
 > **Status: v0.1 live, Stellar testnet only.** The full loop has run end to end on testnet ([payout](https://stellar.expert/explorer/testnet/tx/b60eb3fd19393e16a09e58c9455b2ec141e0d949ab4426c3dfdcaf0d4c803a37), [refund](https://stellar.expert/explorer/testnet/tx/310377138f45a970c3334014778e4dbd84d7ff408e89532af8756a5ab34420ad), [zero-XLM payment](https://stellar.expert/explorer/testnet/tx/4bd23f7c6b7dc14b92b0b76eb0e7057113b01456876a87673cfa7e0028fa14d4)). The contract has **not been audited**, only the landing page is hosted, and several safety items on the [roadmap](#roadmap) must land before mainnet. Don't use it with real funds.
 
 ### Verify it in 2 minutes
 
 - **Landing page:** [https://stellarsage-xyz.github.io/stellarsage-app/](https://stellarsage-xyz.github.io/stellarsage-app/)
-- **Escrow contract on testnet (v0.1):** [`CA2I…7PBW` on stellar.expert](https://stellar.expert/explorer/testnet/contract/CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW)
+- **Escrow contract on testnet (v0.2):** [`CAVC…23IW` on stellar.expert](https://stellar.expert/explorer/testnet/contract/CAVCIOGZD4CXIGLPFDFX33IRYYEMM73OZY4AGV2EB3THJGQCI6X623IW)
 - **A resolved question** (0.25 USDC escrowed, split between the matching workers and the platform): [b60eb3fd…](https://stellar.expert/explorer/testnet/tx/b60eb3fd19393e16a09e58c9455b2ec141e0d949ab4426c3dfdcaf0d4c803a37)
 - **A refunded question** (workers disagreed, so the payer got 100% back): [310377…](https://stellar.expert/explorer/testnet/tx/310377138f45a970c3334014778e4dbd84d7ff408e89532af8756a5ab34420ad)
 - **A zero-XLM payment** (the asker held no XLM; the platform paid the fee by fee-bump): [4bd23f7c…](https://stellar.expert/explorer/testnet/tx/4bd23f7c6b7dc14b92b0b76eb0e7057113b01456876a87673cfa7e0028fa14d4)
@@ -155,7 +155,7 @@ flowchart LR
 - **anyone → contract:** `reclaim` needs no signature from the payer or the platform. It only ever pays the payer, and only after the timeout.
 - **Shared settings:** the contract ID (`ORACLE_CONTRACT_ID` in the backend) and the USDC asset (code, issuer and asset contract ID) must match across all three repos.
 
-**Live on testnet (v0.1, not yet v0.2):** contract [`CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW`](https://stellar.expert/explorer/testnet/contract/CA2IFVQOVRHYKB3API5YYAA4OYOUY34WFZ4DZ72KTL7XQ2QIQIJR7PBW) · USDC asset contract `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` (Circle testnet issuer `GBBD47…FLA5`).
+**Live on testnet (v0.2):** contract [`CAVCIOGZD4CXIGLPFDFX33IRYYEMM73OZY4AGV2EB3THJGQCI6X623IW`](https://stellar.expert/explorer/testnet/contract/CAVCIOGZD4CXIGLPFDFX33IRYYEMM73OZY4AGV2EB3THJGQCI6X623IW) · USDC asset contract `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` (Circle testnet issuer `GBBD47…FLA5`).
 
 ### Economics
 
@@ -180,7 +180,7 @@ stellarsage-contract/
     ├── Cargo.toml
     └── src/
         ├── lib.rs                # contract: storage, types, errors, methods
-        └── test.rs               # 32 tests (mocked auth, test USDC asset contract)
+        └── test.rs               # 33 tests (mocked auth, test USDC asset contract)
 ```
 
 ## Getting started
@@ -189,8 +189,8 @@ stellarsage-contract/
 
 ```bash
 git clone https://github.com/StellarSage-xyz/stellarsage-contract && cd stellarsage-contract
-cargo test                  # 32 tests
-stellar contract build      # → target/wasm32v1-none/release/oracle_escrow.wasm (9,461 bytes; CI limit 10,240)
+cargo test                  # 33 tests
+stellar contract build      # → target/wasm32v1-none/release/oracle_escrow.wasm (9,455 bytes; CI limit 10,240)
 ```
 
 **Deploy on testnet.** The constructor arguments go after `--`. Setup happens in the same transaction as the deployment, so nobody can configure the contract before you do.
@@ -289,7 +289,7 @@ The tests cover:
 
 ## Roadmap
 
-Each item links to its tracking issue. Ticked contract items are done in the v0.2 code and are not live until v0.2 is deployed. Work moves top to bottom: nothing goes to mainnet before Milestone 1 is done.
+Each item links to its tracking issue. Ticked contract items are live on testnet. Work moves top to bottom: nothing goes to mainnet before Milestone 1 is done.
 
 ### ✅ Milestone 0: Testnet v0.1 (done)
 - [x] Escrow contract: `submit / resolve / refund / get_question`, 12 unit tests, deployed to testnet
