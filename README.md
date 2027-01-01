@@ -4,7 +4,7 @@
 
 > The Soroban escrow contract behind StellarSage: it locks each question's USDC and releases it exactly once, either to the workers who answered or back to the payer.
 
-Part of **StellarSage**, a pay-per-question human oracle settled on Stellar. See [Architecture and repositories](#architecture-and-repositories) for how the three repos fit together.
+Part of **StellarSage**: study answers, checked by people, settled on Stellar. See [Architecture and repositories](#architecture-and-repositories) for how the three repos fit together.
 
 ## Contents
 
@@ -22,9 +22,13 @@ Part of **StellarSage**, a pay-per-question human oracle settled on Stellar. See
 
 ## What is StellarSage?
 
-StellarSage is a **pay-per-question human-intelligence oracle**. Any program can send a question to one HTTP endpoint and get back an answer that real people agreed on, with the payment settled on the Stellar network in the same request.
+StellarSage gives students a **second opinion on a study answer**. You type the question and the answer you came up with, and people who are online say if it's correct. You pay 0.25 USDC, and only if enough of them agree. Otherwise you get all of it back.
 
-It's built for questions that software can't answer well alone: judgement calls, checking facts against the real world, labelling, and disputes. An AI agent, a backend job or a person can call it like any other API.
+**Who it's for:** adult learners, 18 or over, who study on their own or at a university and have nobody to ask right now. Study tools and AI tutors can use the same thing through one HTTP endpoint.
+
+**What it isn't:** the people who answer are not verified teachers, so an answer is a second opinion, not a grade. It is not for children, exams or graded work. Nothing checks age or qualifications yet, which has to be solved before any use in schools.
+
+In the code and the API, the people who answer are called *workers* and the service is called the *oracle*.
 
 **The promise:** every paid question ends in exactly one of two ways:
 
